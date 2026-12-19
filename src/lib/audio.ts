@@ -20,6 +20,8 @@ const snapToSemitone = (freq: number) => {
   return 440 * Math.pow(2, (midi - 69) / 12);
 };
 
+const UNLOCK_EVENTS = ["pointerdown", "click", "touchstart", "keydown"] as const;
+
 class AudioEngine {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -28,7 +30,6 @@ class AudioEngine {
   private bins: Uint8Array | null = null;
   private levels: AudioLevels = { ...SILENT };
   private lastRead = 0;
-  private muted = false;
   private starting = false;
   private unlockBound = false;
 
@@ -39,8 +40,7 @@ class AudioEngine {
   private bindUnlock(bind: boolean) {
     if (bind === this.unlockBound) return;
     this.unlockBound = bind;
-    const events = ["pointerdown", "keydown", "touchstart"] as const;
-    for (const name of events) {
+    for (const name of UNLOCK_EVENTS) {
       if (bind) window.addEventListener(name, this.unlock, { passive: true });
       else window.removeEventListener(name, this.unlock);
     }
@@ -58,6 +58,11 @@ class AudioEngine {
     const music = new Audio(musicUrl);
     music.loop = true;
     music.preload = "auto";
+    music.setAttribute("playsinline", "");
+    music.setAttribute("webkit-playsinline", "");
+    // iOS only reliably routes a media element that belongs to the document
+    music.style.display = "none";
+    document.body.appendChild(music);
 
     const source = ctx.createMediaElementSource(music);
     const master = ctx.createGain();
@@ -89,39 +94,38 @@ class AudioEngine {
     gain.linearRampToValueAtTime(target, now + seconds);
   }
 
-  /** tries to start the soundtrack; safe to call repeatedly */
+  /**
+   * The soundtrack is always on. Mobile browsers only allow it inside a user
+   * gesture, so `play()` is called synchronously (no await before it) and the
+   * engine re-arms itself until the first tap or key press unlocks it.
+   */
   async start() {
     if (this.starting) return;
     this.starting = true;
     this.ensure();
+
+    const ctx = this.ctx;
+    const music = this.music;
+    if (!ctx || !music) {
+      this.starting = false;
+      this.bindUnlock(true);
+      return;
+    }
+
     try {
-      if (!this.ctx || !this.music) return;
-      if (this.ctx.state === "suspended") await this.ctx.resume();
-      await this.music.play();
-      this.fadeTo(this.muted ? 0 : VOLUME, 3.2);
+      // must run in the same tick as the gesture, before any await
+      const playing = music.play();
+      if (ctx.state === "suspended") void ctx.resume();
+      await playing;
+
+      this.fadeTo(VOLUME, 3.2);
       this.bindUnlock(false);
     } catch {
-      // browsers block autoplay until a gesture: wait for the first one
+      // autoplay blocked: wait for a gesture and try again
       this.bindUnlock(true);
     } finally {
       this.starting = false;
     }
-  }
-
-  isMuted() {
-    return this.muted;
-  }
-
-  setMuted(muted: boolean) {
-    this.muted = muted;
-    this.ensure();
-    if (!muted) void this.start();
-    this.fadeTo(muted ? 0 : VOLUME, 0.6);
-  }
-
-  toggleMuted() {
-    this.setMuted(!this.muted);
-    return this.muted;
   }
 
   /** smoothed spectrum bands, cached to one read per frame */
@@ -133,7 +137,7 @@ class AudioEngine {
     const ctx = this.ctx;
     const analyser = this.analyser;
     const bins = this.bins;
-    if (!ctx || !analyser || !bins || this.muted || ctx.state !== "running") {
+    if (!ctx || !analyser || !bins || ctx.state !== "running") {
       this.levels = { ...SILENT };
       return this.levels;
     }
@@ -170,7 +174,7 @@ class AudioEngine {
   /** soft bell tuned to whatever note the piano is playing right now */
   chime() {
     const ctx = this.ctx;
-    if (!ctx || this.muted || ctx.state !== "running") return;
+    if (!ctx || ctx.state !== "running") return;
 
     let freq = 523.25;
     const analyser = this.analyser;

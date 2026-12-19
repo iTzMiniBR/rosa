@@ -64,6 +64,7 @@ const HEART_COLORS = [
 const DUST_COLORS = ["#ff9ec8", "#ffffff", "#ffd6e6", "#c9a6ff", "#ff6aac"];
 const DUST_GLYPHS = ["+", "-", "*", ".", ":", "=", "/", "<", ">", "|"];
 const MOTE_GLYPHS = ["*", "+", ".", ":", "'", "`"];
+const FIREFLY_GLYPHS = ["+", "*", "•", "·"];
 
 // slow wind that makes petals and leaves breathe
 const WIND_SPEED = 1.05;
@@ -137,6 +138,21 @@ interface Mote {
   size: number;
   phase: number;
   freq: number;
+  alpha: number;
+  glyph: string;
+}
+
+/** ascii spark that wanders and blinks like a firefly */
+interface Firefly {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  driftPhase: number;
+  driftFreq: number;
+  blinkPhase: number;
+  blinkFreq: number;
+  size: number;
   alpha: number;
   glyph: string;
 }
@@ -275,7 +291,27 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
 
     const dust: Dust[] = [];
     const motes: Mote[] = [];
+    const fireflies: Firefly[] = [];
     const fogHearts: FogHeart[] = [];
+
+    // faint cream-gold halo behind each ascii spark, drawn additively
+    const FIREFLY_SPRITE = 64;
+    const fireflySprite = document.createElement("canvas");
+    fireflySprite.width = FIREFLY_SPRITE;
+    fireflySprite.height = FIREFLY_SPRITE;
+    {
+      const g = fireflySprite.getContext("2d");
+      if (g) {
+        const mid = FIREFLY_SPRITE / 2;
+        const glow = g.createRadialGradient(mid, mid, 0, mid, mid, mid);
+        glow.addColorStop(0, "rgba(255, 236, 190, 0.9)");
+        glow.addColorStop(0.3, "rgba(255, 214, 150, 0.45)");
+        glow.addColorStop(0.65, "rgba(255, 170, 110, 0.14)");
+        glow.addColorStop(1, "rgba(255, 140, 90, 0)");
+        g.fillStyle = glow;
+        g.fillRect(0, 0, FIREFLY_SPRITE, FIREFLY_SPRITE);
+      }
+    }
 
     const fogSpot = (): { x: number; y: number } => {
       const r = Math.random();
@@ -346,6 +382,28 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
         });
       }
 
+      // fireflies drifting through the night: small ascii sparks, same
+      // vocabulary as the dust, just warmer and rarer
+      fireflies.length = 0;
+      const flyTotal = Math.round(
+        Math.min(13, Math.max(6, (width * height) / 52000)),
+      );
+      for (let i = 0; i < flyTotal; i++) {
+        fireflies.push({
+          x: Math.random() * width,
+          y: Math.random() * height,
+          vx: (Math.random() - 0.5) * 6,
+          vy: -2 - Math.random() * 6,
+          driftPhase: Math.random() * Math.PI * 2,
+          driftFreq: 0.2 + Math.random() * 0.45,
+          blinkPhase: Math.random() * Math.PI * 2,
+          blinkFreq: 0.4 + Math.random() * 0.75,
+          size: cellW * (1 + Math.random() * 0.55),
+          alpha: 0.6 + Math.random() * 0.4,
+          glyph: FIREFLY_GLYPHS[Math.floor(Math.random() * FIREFLY_GLYPHS.length)],
+        });
+      }
+
       // hearts living in the edge fog
       fogHearts.length = 0;
       const fogTotal = Math.round(
@@ -356,12 +414,6 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
         fogHearts.push(rollFogHeart(spot.x, Math.random() * height));
       }
     };
-
-    // tablets sit between phone and desktop: they get a mid pixel ratio, a
-    // coarser grid and no browser drop-shadow, which is what kills their fps
-    let quality = 1;
-    let smoothedMs = 16;
-    let slowFrames = 0;
 
     // third-res bloom buffer: the bright glyphs are re-drawn tiny here and then
     // upscaled with an additive pass, which reads as a soft glow everywhere
@@ -410,10 +462,10 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // tablets draw with a coarser grid (fewer fillText calls per frame) while
-      // phones and desktops keep their tuned densities
-      const density = narrow ? 150 : width < 1280 ? 118 : 150;
-      cellW = Math.min(9, Math.max(narrow ? 4.6 : 3.6, width / density) * quality);
+      // one fixed glyph size per breakpoint — the grid never grows or shrinks on
+      // its own while the page is open, so the ascii keeps the same scale
+      const base = narrow ? 7.1 : width < 1280 ? 6.3 : 5.6;
+      cellW = Math.min(10, Math.max(base, width / 160));
       cellH = cellW * 1.45;
 
       // measure the real advance of the resolved monospace font: Android often
@@ -535,6 +587,7 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
         const rect = canvas.getBoundingClientRect();
         const lx = event.clientX - rect.left;
         const ly = event.clientY - rect.top;
+
         spawnBurst(lx, ly);
         onTapRef.current?.();
         if (roseAt(lx, ly)) {
@@ -556,8 +609,28 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
 
-    const onResize = () => resize();
-    window.addEventListener("resize", onResize);
+    // the canvas size follows its box, not the window: a ResizeObserver also
+    // catches height-only changes (url bar collapsing, iframe viewport) that
+    // window.resize misses on mobile. the dead zone keeps the browser chrome
+    // animation from rebuilding the glyph grid on every frame.
+    let resizeRaf = 0;
+    const scheduleResize = () => {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        const rect = canvas.getBoundingClientRect();
+        if (
+          Math.abs(rect.width - width) < 8 &&
+          Math.abs(rect.height - height) < 8
+        ) {
+          return;
+        }
+        resize();
+      });
+    };
+    const observer = new ResizeObserver(scheduleResize);
+    observer.observe(canvas);
+    window.addEventListener("orientationchange", scheduleResize);
 
     let raf = 0;
     let prev = performance.now();
@@ -567,17 +640,6 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
       elapsed += dt;
-
-      // adaptive quality: if the device keeps missing frames, grow the glyph
-      // grid and drop the glow pass instead of letting it stutter
-      smoothedMs += (dt * 1000 - smoothedMs) * 0.06;
-      if (smoothedMs > 24) slowFrames++;
-      else slowFrames = Math.max(0, slowFrames - 1);
-      if (slowFrames > 40 && quality < 2.2 && cellW < 8.9) {
-        quality *= 1.2;
-        slowFrames = 0;
-        resize();
-      }
 
       // ---- soundtrack → wind ------------------------------------------------
       // the piano drives the breeze: quiet passages barely stir the petals,
@@ -617,14 +679,17 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
         count: pointCount,
       } = cloud;
 
-      // narrow screens get a wider fit so the flower fills the phone viewport
+      // narrow screens get a wider fit so the flower fills the phone width; it
+      // sits below the middle of the screen, with the stem ending just above
+      // the verse
       const widthFit = width < 640 ? 0.94 : 0.68;
+      const heightFit = width < 640 ? 0.67 : 0.73;
       const scale = Math.min(
         (width * widthFit) / (2 * maxRadius),
-        (height * 0.74) / (2 * maxHeight),
+        (height * heightFit) / (2 * maxHeight),
       );
       const centerX = width * 0.5;
-      const centerY = height * (width < 640 ? 0.5 : 0.55);
+      const centerY = height * (width < 640 ? 0.51 : 0.58);
       const focal = 3.4;
       const spread = 0.3;
 
@@ -644,6 +709,44 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
       // as a mask that keeps background dust from showing through the flower.
       // the particles ride the same breeze as the petals
       const driftSpeed = 1 + music.level * 2.4 + music.bass * 1.1;
+
+      // ---- fireflies --------------------------------------------------------
+      // ascii sparks: a faint additive halo plus a bright warm glyph, so they
+      // read as the same typographic world as the dust instead of blurry dots
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const flySpeed = 1 + music.air * 1.4 + music.level * 0.6;
+      for (let i = 0; i < fireflies.length; i++) {
+        const f = fireflies[i];
+        f.driftPhase += dt * f.driftFreq;
+        f.blinkPhase += dt * f.blinkFreq * (1 + music.air * 0.8);
+        f.x += (f.vx + Math.cos(f.driftPhase) * 5) * dt * flySpeed;
+        f.y += (f.vy + Math.sin(f.driftPhase * 0.7) * 3.5) * dt * flySpeed;
+
+        const pad = f.size * 2;
+        if (f.y < -pad) f.y = height + pad;
+        else if (f.y > height + pad) f.y = -pad;
+        if (f.x < -pad) f.x = width + pad;
+        else if (f.x > width + pad) f.x = -pad;
+
+        if (roseNear(f.x, f.y, 8)) continue;
+
+        const pulse = 0.5 + 0.5 * Math.sin(f.blinkPhase);
+        const twinkle = Math.pow(pulse, 2.6);
+        const halo = f.size * (2.6 + 1.4 * twinkle);
+
+        ctx.globalAlpha = f.alpha * (0.05 + 0.42 * twinkle);
+        ctx.drawImage(fireflySprite, f.x - halo, f.y - halo, halo * 2, halo * 2);
+
+        ctx.globalAlpha = f.alpha * (0.1 + 0.9 * twinkle);
+        ctx.fillStyle = "#ffe9bd";
+        ctx.font = `600 ${f.size.toFixed(1)}px ${FONT}`;
+        ctx.fillText(f.glyph, f.x, f.y);
+      }
+      ctx.restore();
+
       // ---- background dust ------------------------------------------------
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1052,7 +1155,9 @@ const AsciiRose = ({ className, onTap }: AsciiRoseProps) => {
 
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onResize);
+      cancelAnimationFrame(resizeRaf);
+      observer.disconnect();
+      window.removeEventListener("orientationchange", scheduleResize);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", endDrag);

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { Volume2, VolumeX } from "lucide-react";
+import { useEffect, useRef } from "react";
 import AsciiRose from "@/components/AsciiRose";
 import PixelVerse from "@/components/PixelVerse";
 import { audioEngine } from "@/lib/audio";
@@ -18,13 +17,44 @@ const DRIFT = [
 ];
 
 const Index = () => {
-  const [muted, setMuted] = useState(false);
   const driftRefs = useRef<(HTMLSpanElement | null)[]>([]);
 
-  // the soundtrack starts on load; if the browser blocks autoplay the engine
-  // retries on the first gesture
+  // the soundtrack is always on; mobile browsers block it until a real tap, so
+  // the engine arms itself and starts on the first gesture
   useEffect(() => {
     void audioEngine.start();
+  }, []);
+
+  // mobile browser toolbars (address/search bar) shrink the visible area without
+  // resizing the layout viewport. track visualViewport so the stage — and with
+  // it the verse — always ends at the real bottom edge of the screen.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const root = document.documentElement.style;
+    let raf = 0;
+
+    const sync = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const top = viewport ? viewport.offsetTop : 0;
+        const height = viewport ? viewport.height : window.innerHeight;
+        root.setProperty("--app-top", `${Math.round(top)}px`);
+        root.setProperty("--app-height", `${Math.round(height)}px`);
+      });
+    };
+
+    sync();
+    viewport?.addEventListener("resize", sync);
+    viewport?.addEventListener("scroll", sync);
+    window.addEventListener("resize", sync);
+    window.addEventListener("orientationchange", sync);
+    return () => {
+      cancelAnimationFrame(raf);
+      viewport?.removeEventListener("resize", sync);
+      viewport?.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+      window.removeEventListener("orientationchange", sync);
+    };
   }, []);
 
   // the background glyphs lean with the music, like dust caught in the wind
@@ -51,7 +81,7 @@ const Index = () => {
   }, []);
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden bg-[var(--ink)]">
+    <main className="stage flex flex-col justify-end overflow-hidden bg-[var(--ink)]">
       {/* drifting ascii dust, nudged by the soundtrack */}
       <div aria-hidden className="pointer-events-none absolute inset-0">
         {DRIFT.map((d, i) => (
@@ -98,23 +128,12 @@ const Index = () => {
         }}
       />
 
-      {/* pixel verse — bottom left */}
-      <footer className="pointer-events-none absolute bottom-16 left-4 z-10 max-w-[20rem] sm:bottom-14 sm:left-8 sm:max-w-[24rem] md:bottom-16 md:left-12 md:max-w-[30rem]">
+      {/* the verse — bottom left, laid out in flow so it can never be cut off */}
+      <footer className="pointer-events-none relative z-10 mb-[calc(1.75rem+env(safe-area-inset-bottom))] ml-[max(1rem,env(safe-area-inset-left))] mr-4 max-w-[19rem] sm:mb-10 sm:ml-[max(2rem,env(safe-area-inset-left))] sm:max-w-[24rem] md:mb-12 md:ml-12 md:max-w-[30rem]">
         <div className="animate-pixel-in" style={{ animationDelay: "420ms" }}>
           <PixelVerse />
         </div>
       </footer>
-
-      {/* sound toggle */}
-      <button
-        type="button"
-        aria-label={muted ? "Ligar som" : "Desligar som"}
-        aria-pressed={!muted}
-        onClick={() => setMuted(audioEngine.toggleMuted())}
-        className="absolute bottom-5 right-4 z-20 grid h-9 w-9 place-items-center border border-[#ff9ec8]/30 bg-[#150a24]/70 text-[#ffc2df] transition-colors hover:border-[#ff9ec8]/60 hover:text-[#ffe6f3] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff9ec8]/50 sm:bottom-8 sm:right-8"
-      >
-        {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-      </button>
     </main>
   );
 };

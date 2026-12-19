@@ -1,3 +1,3 @@
 # Rosa Eterna
 
-https://itzminibr.github.io/rosaeterna/
+https://itzminibr.github.io/rosa/
